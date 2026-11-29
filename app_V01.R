@@ -82,6 +82,5 @@ server <- function(input, output, session) {
   output$dealer_score <- renderText({req(g$dealer); if(g$finished) paste('點數：',score(g$dealer)) else paste('明牌點數：',score(g$dealer[1,,drop=FALSE]))})
   output$player_score <- renderText({req(g$player); paste('點數：',score(g$player))})
   output$message <- renderText(g$message)
-
 }
 shinyApp(ui, server)
