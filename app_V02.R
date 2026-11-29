@@ -14,115 +14,153 @@ score <- function(hand) {
 }
 
 natural <- function(hand) nrow(hand) == 2 && score(hand) == 21
+is_five_card <- function(hand) nrow(hand) >= 5 && score(hand) <= 21
 
 # 計算剩餘未知牌池中的精確爆牌機率
 calc_bust_prob <- function(hand, deck) {
   if (is.null(hand) || is.null(deck) || nrow(deck) == 0) return(0)
-  if (score(hand) >= 21) return(1)
+  if (score(hand) >= 21 || nrow(hand) >= 5) return(0)
   bust_count <- sum(vapply(seq_len(nrow(deck)), function(i) {
     score(rbind(hand, deck[i, , drop = FALSE])) > 21
   }, logical(1)))
   bust_count / nrow(deck)
 }
 
-# 輔助函式：給定一組模擬牌序，計算莊家補牌後的最終點數
-sim_dealer_final <- function(dealer_upcard, sim_deck, start_idx = 1) {
-  d_hand <- dealer_upcard
-  idx <- start_idx
-  while (score(d_hand) < 17 && idx <= nrow(sim_deck)) {
-    d_hand <- rbind(d_hand, sim_deck[idx, , drop = FALSE])
-    idx <- idx + 1
+# 蒙地卡羅模擬計算 EV_Stand 與 EV_Hit（含過五關 2 倍獎金規則）
+calc_ev <- function(player, dealer_up, unknown_pool, n_sim = 800) {
+  if (is.null(player) || is.null(dealer_up) || nrow(unknown_pool) < 2) {
+    return(list(stand = 0, hit = 0))
   }
-  score(d_hand)
-}
-
-# 同時計算「停牌 (Stand)」與「抽牌 (Hit)」期望值（使用相同隨機牌序消除雜訊，並模擬後續合理補牌）
-calc_evs <- function(hand, dealer_upcard, deck, n_sim = 600) {
-  p_sc <- score(hand)
-  if (p_sc > 21) return(list(stand = -1, hit = -1))
-  if (nrow(deck) == 0) return(list(stand = 0, hit = -1))
+  p_score_now <- score(player)
+  if (p_score_now > 21) return(list(stand = -1, hit = -1))
+  if (is_five_card(player)) return(list(stand = 2, hit = 2))
   
-  # 決定繼續補牌的安全門檻（莊家明牌弱時 13 點以上可停，明牌強時補到 17 點）
-  d_up_val <- score(dealer_upcard)
-  stop_threshold <- if (d_up_val %in% 2:6) 13 else 17
-  
-  stand_outcomes <- numeric(n_sim)
-  hit_outcomes <- numeric(n_sim)
-  
-  for (i in seq_len(n_sim)) {
-    sim_deck <- deck[sample(nrow(deck)), , drop = FALSE]
+  sim_dealer_and_payoff <- function(p_hand, pool) {
+    p_sc <- score(p_hand)
+    if (p_sc > 21) return(-1)
+    if (is_five_card(p_hand)) return(2) # 過五關直接獲勝，淨賺 2 倍獎金
     
-    # 1. 模擬「現在就停牌 (Stand)」的結果
-    d_final_stand <- sim_dealer_final(dealer_upcard, sim_deck, start_idx = 1)
-    if (d_final_stand > 21 || p_sc > d_final_stand) stand_outcomes[i] <- 1
-    else if (p_sc < d_final_stand) stand_outcomes[i] <- -1
-    else stand_outcomes[i] <- 0
-    
-    # 2. 模擬「選擇抽牌 (Hit)」的結果（至少抽一張，若點數仍太小則繼續合理補牌至門檻）
-    p_hand_hit <- rbind(hand, sim_deck[1, , drop = FALSE])
-    idx <- 2
-    while (score(p_hand_hit) < stop_threshold && idx <= nrow(sim_deck)) {
-      p_hand_hit <- rbind(p_hand_hit, sim_deck[idx, , drop = FALSE])
+    d_hand <- dealer_up
+    idx <- 1
+    while (score(d_hand) < 17 && idx <= nrow(pool)) {
+      d_hand <- rbind(d_hand, pool[idx, , drop = FALSE])
       idx <- idx + 1
     }
-    p_final_hit <- score(p_hand_hit)
-    
-    if (p_final_hit > 21) {
-      hit_outcomes[i] <- -1
-    } else {
-      d_final_hit <- sim_dealer_final(dealer_upcard, sim_deck, start_idx = idx)
-      if (d_final_hit > 21 || p_final_hit > d_final_hit) hit_outcomes[i] <- 1
-      else if (p_final_hit < d_final_hit) hit_outcomes[i] <- -1
-      else hit_outcomes[i] <- 0
-    }
+    d_sc <- score(d_hand)
+    if (d_sc > 21 || p_sc > d_sc) return(1)
+    if (p_sc < d_sc) return(-1)
+    return(0)
   }
   
-  list(stand = mean(stand_outcomes), hit = mean(hit_outcomes))
+  stand_res <- numeric(n_sim)
+  hit_res <- numeric(n_sim)
+  n_pool <- nrow(unknown_pool)
+  
+  for (s in seq_len(n_sim)) {
+    perm <- unknown_pool[sample.int(n_pool), , drop = FALSE]
+    # 1. 模擬停牌 (Stand)
+    stand_res[s] <- sim_dealer_and_payoff(player, perm)
+    
+    # 2. 模擬抽一張牌 (Hit) 後依基本策略繼續或停牌
+    p_next <- rbind(player, perm[1, , drop = FALSE])
+    rem_pool <- perm[-1, , drop = FALSE]
+    if (score(p_next) > 21) {
+      hit_res[s] <- -1
+    } else if (is_five_card(p_next)) {
+      hit_res[s] <- 2 # 抽這張剛好過五關，淨賺 2 倍獎金
+    } else {
+      # 若已有 4 張牌且點數 <= 18，模擬嘗試再拚一張過五關；否則依基本策略補到 17 點
+      idx <- 1
+      target_sc <- if (nrow(p_next) == 4) 19 else 17
+      while (score(p_next) < target_sc && nrow(p_next) < 5 && idx <= nrow(rem_pool)) {
+        p_next <- rbind(p_next, rem_pool[idx, , drop = FALSE])
+        idx <- idx + 1
+      }
+      rem_after_p <- if (idx <= nrow(rem_pool)) rem_pool[idx:nrow(rem_pool), , drop = FALSE] else rem_pool[0, , drop = FALSE]
+      hit_res[s] <- sim_dealer_and_payoff(p_next, rem_after_p)
+    }
+  }
+  list(stand = mean(stand_res), hit = mean(hit_res))
+}
+
+card_ui <- function(rank, suit, hidden = FALSE) {
+  if (hidden) {
+    return(div(class = 'playing-card card-back', span('◆')))
+  }
+  is_red <- suit %in% c('♥', '♦')
+  div(class = paste('playing-card', if (is_red) 'red-card' else 'black-card'),
+      div(class = 'card-top', rank),
+      div(class = 'card-suit', suit))
 }
 
 ui <- fluidPage(
-  tags$head(tags$style(HTML('
-    body {background:#103d32;color:#fff;font-family:Arial,sans-serif;}
-    .tabletop {max-width:920px;margin:25px auto;padding:28px;background:#175844;border:1px solid #44816b;border-radius:20px;}
-    .playing-card {display:inline-flex;flex-direction:column;justify-content:space-between;width:74px;height:104px;background:#fff;color:#17251f;border-radius:9px;padding:9px;margin:5px;font-size:22px;font-weight:bold;box-shadow:0 3px 8px #0004;}
-    .red {color:#c52836;} .back {background:#243d68;color:white;align-items:center;justify-content:center;border:4px solid white;}
-    .status {background:#0d342b;padding:14px;border-radius:10px;margin:16px 0;font-size:17px;}
-    .stat-box {background:#0d342b;padding:16px;border-radius:12px;border:1px solid #2e6f59;margin-top:10px;}
-    .chip-bar {display:flex;justify-content:space-between;align-items:center;background:#0d342b;padding:12px 18px;border-radius:10px;margin-bottom:16px;}
-    .btn {margin:4px;padding:9px 20px;font-weight:bold;}
-    .badge-safe {background:#2e7d32;padding:4px 10px;border-radius:6px;}
-    .badge-warn {background:#f57c00;padding:4px 10px;border-radius:6px;}
-    .badge-danger {background:#c62828;padding:4px 10px;border-radius:6px;}
-  '))),
-  div(class='tabletop',
-      h1('BLACKJACK | 21 點決策分析系統'),
-      p('V0.2 · 籌碼賠率 × 即時條件爆牌率 × 期望值 (EV) 決策輔助'),
-      
-      div(class='chip-bar',
-          div(style='font-size:18px;', strong('目前籌碼：'), textOutput('chips_text', inline=TRUE)),
-          div(style='display:flex;align-items:center;gap:10px;',
-              numericInput('bet_input', '本局下注金額：', value = 100, min = 10, max = 1000, step = 10, width = '140px'),
-              actionButton('new', '下注並開始新一局', class='btn-success')
+  tags$head(tags$style(HTML("
+    body { background-color: #133c29; color: #f8f9fa; font-family: 'Segoe UI', 'Microsoft JhengHei', sans-serif; }
+    .main-container { max-width: 1100px; margin: 20px auto; padding: 0 15px; }
+    .header-bar { border-bottom: 2px solid #2d6a4f; padding-bottom: 12px; margin-bottom: 20px; }
+    .header-title { font-size: 28px; font-weight: 800; letter-spacing: 1px; margin: 0; }
+    .header-sub { color: #b7e4c7; font-size: 14px; margin-top: 4px; }
+    .panel-box { background-color: #1b4d36; border: 1px solid #2d6a4f; border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+    .bet-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 15px; }
+    .chips-display { font-size: 22px; font-weight: 700; color: #ffd166; }
+    .cards-area { display: flex; gap: 12px; min-height: 125px; margin: 12px 0; flex-wrap: wrap; }
+    .playing-card { width: 82px; height: 118px; background: #ffffff; border-radius: 8px; padding: 8px 10px;
+                    box-shadow: 0 4px 8px rgba(0,0,0,0.3); display: flex; flex-direction: column; justify-content: space-between; }
+    .red-card { color: #d62828; }
+    .black-card { color: #1d3557; }
+    .card-top { font-size: 22px; font-weight: 800; line-height: 1; }
+    .card-suit { font-size: 26px; align-self: flex-start; }
+    .card-back { background: #1d3557; border: 3px solid #ffffff; color: #ffffff; align-items: center; justify-content: center; font-size: 24px; }
+    .badge-safe { background-color: #2d6a4f; color: #ffffff; padding: 3px 8px; border-radius: 5px; font-weight: 700; }
+    .badge-warn { background-color: #e63946; color: #ffffff; padding: 3px 8px; border-radius: 5px; font-weight: 700; }
+    .btn-action { font-weight: 700; border-radius: 6px; padding: 8px 18px; border: none; }
+    .btn-bet { background-color: #2ecc71; color: #0b291b; }
+    .btn-hit { background-color: #3a86ff; color: #ffffff; }
+    .btn-stand { background-color: #ffb703; color: #1d1e2c; }
+    .status-banner { background-color: #143d2b; border: 1px solid #40916c; border-radius: 8px; padding: 14px; font-size: 16px; font-weight: 600; margin-top: 15px; min-height: 52px; }
+    .table { color: #e9ecef; font-size: 13px; }
+    .table > thead > tr > th { border-bottom: 1px solid #40916c; color: #b7e4c7; }
+    .table > tbody > tr > td { border-top: 1px solid #2d6a4f; color: #f8f9fa; }
+    .table-striped > tbody > tr:nth-of-type(odd) { background-color: #143d2b; }
+    .table-striped > tbody > tr:nth-of-type(even) { background-color: #1b4d36; }
+  "))),
+  div(class = 'main-container',
+      div(class = 'header-bar',
+          h1(class = 'header-title', 'BLACKJACK | 21 點決策分析系統'),
+          div(class = 'header-sub', 'V0.2 · 籌碼賠率 × 過五關(2倍獎金) × 即時條件爆牌率 × 期望值 (EV) 決策輔助')
+      ),
+      div(class = 'panel-box bet-row',
+          div(class = 'chips-display', textOutput('chips_text', inline = TRUE)),
+          div(style = 'display:flex; align-items:flex-end; gap:12px;',
+              numericInput('bet_amt', '本局下注金額：', value = 100, min = 10, step = 10, width = '160px'),
+              actionButton('deal', '下注並開始新一局', class = 'btn-action btn-bet', style = 'margin-bottom: 15px;')
           )
       ),
-      
       fluidRow(
         column(7,
-               h3('莊家 Dealer'), uiOutput('dealer_cards'), textOutput('dealer_score'),
-               tags$hr(),
-               h3('玩家 Player'), uiOutput('player_cards'), textOutput('player_score'),
-               div(class='status', textOutput('message')),
-               actionButton('hit', 'Hit 抽牌', class='btn-warning'),
-               actionButton('stand', 'Stand 停牌', class='btn-primary')
+               div(style = 'padding: 10px 5px;',
+                   h3('莊家 Dealer', style = 'font-weight:700; margin-top:0;'),
+                   uiOutput('dealer_cards'),
+                   div(textOutput('dealer_info'), style = 'color:#b7e4c7; font-size:15px; margin-bottom:20px;'),
+                   hr(style = 'border-color: #2d6a4f;'),
+                   h3('玩家 Player', style = 'font-weight:700;'),
+                   uiOutput('player_cards'),
+                   div(textOutput('player_info'), style = 'color:#b7e4c7; font-size:15px; margin-bottom:18px;'),
+                   div(style = 'display:flex; gap:12px;',
+                       actionButton('hit', '抽牌 Hit', class = 'btn-action btn-hit'),
+                       actionButton('stand', '停牌 Stand', class = 'btn-action btn-stand')
+                   ),
+                   div(class = 'status-banner', textOutput('msg'))
+               )
         ),
         column(5,
-               div(class='stat-box',
-                   h4('📊 即時機率與期望值分析', style='margin-top:0;color:#80cbc4;'),
-                   p(style='font-size:13px;color:#b2dfdb;', '依據未知牌池即時計算條件機率與模擬期望值'),
-                   tags$hr(style='border-color:#2e6f59;'),
-                   uiOutput('prob_panel'),
-                   tags$hr(style='border-color:#2e6f59;'),
-                   h5('📝 玩家決策紀錄（近 5 次）'),
+               div(class = 'panel-box',
+                   h4('📊 即時機率與期望值分析', style = 'font-weight:700; margin-top:0; color:#ffd166;'),
+                   p('依據未知牌池即時計算條件機率與模擬期望值（含過五關 2 倍獎金）', style = 'font-size:13px; color:#b7e4c7;'),
+                   hr(style = 'border-color: #2d6a4f;'),
+                   uiOutput('ev_panel'),
+                   hr(style = 'border-color: #2d6a4f;'),
+                   h5('📜 玩家決策紀錄（近 5 次）', style = 'font-weight:700; color:#b7e4c7;'),
                    tableOutput('decision_log')
                )
         )
@@ -132,133 +170,173 @@ ui <- fluidPage(
 
 server <- function(input, output, session) {
   g <- reactiveValues(
-    deck = NULL, player = NULL, dealer = NULL,
-    finished = TRUE, message = '請設定下注金額並點擊「下注並開始新一局」。',
-    chips = 1000, current_bet = 100,
-    log = data.frame(點數 = integer(), 爆牌率 = character(), 選擇 = character(), stringsAsFactors = FALSE)
+    chips = 1000,
+    bet = 100,
+    deck = NULL,
+    player = NULL,
+    dealer = NULL,
+    over = TRUE,
+    msg = '請輸入下注金額並點擊「下注並開始新一局」。',
+    log = data.frame(點數 = integer(), 張數 = integer(), 爆牌率 = character(), 決策 = character(), stringsAsFactors = FALSE)
   )
   
-  draw <- function() {
-    stopifnot(nrow(g$deck) > 0)
-    card <- g$deck[1, , drop = FALSE]
-    g$deck <- g$deck[-1, , drop = FALSE]
-    card
-  }
-  
-  record_decision <- function(action_label) {
-    if (is.null(g$player) || g$finished) return()
+  log_decision <- function(action_name) {
+    if (is.null(g$player) || is.null(g$dealer) || is.null(g$deck)) return()
     unknown_pool <- rbind(g$deck, g$dealer[2, , drop = FALSE])
-    p_sc <- score(g$player)
-    b_prob <- calc_bust_prob(g$player, unknown_pool)
+    bp <- calc_bust_prob(g$player, unknown_pool)
     new_row <- data.frame(
-      點數 = p_sc,
-      爆牌率 = sprintf('%.1f%%', b_prob * 100),
-      選擇 = action_label,
+      點數 = as.integer(score(g$player)),
+      張數 = as.integer(nrow(g$player)),
+      爆牌率 = sprintf('%.1f%%', bp * 100),
+      決策 = action_name,
       stringsAsFactors = FALSE
     )
     g$log <- rbind(new_row, g$log)
   }
   
-  finish <- function(msg, payout_mult = 0) {
-    g$finished <- TRUE
-    g$chips <- g$chips + round(g$current_bet * payout_mult)
-    g$message <- msg
-  }
-  
-  settle <- function() {
-    p <- score(g$player); d <- score(g$dealer)
-    if (p > 21) finish(paste0('玩家爆牌，莊家獲勝。（-', g$current_bet, ' 籌碼）'), -1)
-    else if (d > 21) finish(paste0('莊家爆牌，玩家獲勝！（+', g$current_bet, ' 籌碼）'), 1)
-    else if (p > d) finish(paste0('玩家獲勝！（+', g$current_bet, ' 籌碼）'), 1)
-    else if (p < d) finish(paste0('莊家獲勝。（-', g$current_bet, ' 籌碼）'), -1)
-    else finish('平手（Push），退回下注籌碼。', 0)
-  }
-  
-  start <- function() {
-    bet <- input$bet_input
-    if (is.na(bet) || bet <= 0) { g$message <- '請輸入有效的下注金額！'; return() }
-    if (g$chips <= 0) { g$chips <- 1000; g$message <- '籌碼已歸零，系統自動補充 1000 籌碼！' }
-    if (bet > g$chips) { g$message <- '籌碼不足，請調降下注金額！'; return() }
-    
-    g$current_bet <- bet
-    g$deck <- make_deck()
-    p1 <- draw(); d1 <- draw(); p2 <- draw(); d2 <- draw()
-    g$player <- rbind(p1, p2); g$dealer <- rbind(d1, d2)
-    g$finished <- FALSE
-    g$message <- '請參考右側機率面板，選擇抽牌或停牌。'
-    
-    if (natural(g$player) && natural(g$dealer)) {
-      finish('雙方皆為起手 Blackjack，平手（Push）。', 0)
-    } else if (natural(g$player)) {
-      win_amt <- round(g$current_bet * 1.5)
-      finish(paste0('起手 Blackjack！享 3:2 賠率獲勝（+', win_amt, ' 籌碼）'), 1.5)
-    } else if (natural(g$dealer)) {
-      finish(paste0('莊家起手 Blackjack，莊家獲勝。（-', g$current_bet, ' 籌碼）'), -1)
+  observeEvent(input$deal, {
+    bet_val <- input$bet_amt
+    if (is.na(bet_val) || bet_val <= 0) {
+      g$msg <- '請輸入大於 0 的有效下注金額！'
+      return()
     }
-  }
-  
-  dealer_turn <- function() {
-    while (score(g$dealer) < 17) g$dealer <- rbind(g$dealer, draw())
-    settle()
-  }
-  
-  observeEvent(input$new, { if (g$finished) start() }, ignoreInit = TRUE)
+    if (bet_val > g$chips) {
+      g$msg <- sprintf('籌碼不足！目前僅剩 %d 元，請調降下注金額。', g$chips)
+      return()
+    }
+    g$bet <- bet_val
+    g$chips <- g$chips - bet_val
+    d <- make_deck()
+    g$player <- d[1:2, , drop = FALSE]
+    g$dealer <- d[3:4, , drop = FALSE]
+    g$deck <- d[-(1:4), , drop = FALSE]
+    g$over <- FALSE
+    
+    p_nat <- natural(g$player)
+    d_nat <- natural(g$dealer)
+    if (p_nat || d_nat) {
+      g$over <- TRUE
+      if (p_nat && d_nat) {
+        g$chips <- g$chips + g$bet
+        g$msg <- sprintf('雙方皆為 Blackjack！平手退還本金 %d 元。', g$bet)
+      } else if (p_nat) {
+        win_amt <- floor(g$bet * 2.5)
+        g$chips <- g$chips + win_amt
+        g$msg <- sprintf('天生 21 點 Blackjack！贏得 1.5 倍獎金（共取回 %d 元）。', win_amt)
+      } else {
+        g$msg <- sprintf('莊家天生 21 點 Blackjack！損失本局下注 %d 元。', g$bet)
+      }
+    } else {
+      g$msg <- '請參考右側機率面板，選擇抽牌或停牌。'
+    }
+  })
   
   observeEvent(input$hit, {
-    if (!g$finished) {
-      record_decision('Hit 抽牌')
-      g$player <- rbind(g$player, draw())
-      if (score(g$player) > 21) settle()
-      else if (score(g$player) == 21) dealer_turn()
+    if (g$over) return()
+    log_decision('Hit 抽牌')
+    g$player <- rbind(g$player, g$deck[1, , drop = FALSE])
+    g$deck <- g$deck[-1, , drop = FALSE]
+    p_sc <- score(g$player)
+    
+    if (p_sc > 21) {
+      g$over <- TRUE
+      g$msg <- sprintf('玩家 %d 點爆牌！損失下注 %d 元。', p_sc, g$bet)
+    } else if (is_five_card(g$player)) {
+      g$over <- TRUE
+      win_total <- g$bet * 3 # 本金 1 倍 + 2 倍獎金
+      g$chips <- g$chips + win_total
+      g$msg <- sprintf('🎉 恭喜過五關（5 張牌共 %d 點）！獲得 2 倍獎金（共取回 %d 元）！', p_sc, win_total)
+    } else if (p_sc == 21) {
+      g$msg <- '玩家已達 21 點！建議點擊「停牌 Stand」進行結算。'
+    } else if (nrow(g$player) == 4) {
+      g$msg <- sprintf('目前已抽 4 張牌（%d 點），再抽一張不爆牌即可觸發「過五關 2 倍獎金」！', p_sc)
+    } else {
+      g$msg <- sprintf('玩家目前 %d 點（共 %d 張），請繼續選擇抽牌或停牌。', p_sc, nrow(g$player))
     }
-  }, ignoreInit = TRUE)
+  })
   
   observeEvent(input$stand, {
-    if (!g$finished) {
-      record_decision('Stand 停牌')
-      dealer_turn()
+    if (g$over) return()
+    log_decision('Stand 停牌')
+    g$over <- TRUE
+    while (score(g$dealer) < 17 && nrow(g$deck) > 0) {
+      g$dealer <- rbind(g$dealer, g$deck[1, , drop = FALSE])
+      g$deck <- g$deck[-1, , drop = FALSE]
     }
-  }, ignoreInit = TRUE)
-  
-  cards <- function(hand, hide = FALSE) {
-    tagList(lapply(seq_len(nrow(hand)), function(i) {
-      if (hide && i == 2) return(div(class = 'playing-card back', '◆'))
-      div(class = paste('playing-card', if (hand$suit[i] %in% c('♥', '♦')) 'red' else ''),
-          span(hand$rank[i]), span(hand$suit[i]))
-    }))
-  }
-  
-  output$chips_text <- renderText({ paste0(g$chips, ' 元') })
-  output$dealer_cards <- renderUI({ req(g$dealer); cards(g$dealer, !g$finished) })
-  output$player_cards <- renderUI({ req(g$player); cards(g$player) })
-  output$dealer_score <- renderText({
-    req(g$dealer)
-    if (g$finished) paste('莊家最終點數：', score(g$dealer))
-    else paste('莊家明牌點數：', score(g$dealer[1, , drop = FALSE]))
+    p_sc <- score(g$player)
+    d_sc <- score(g$dealer)
+    if (d_sc > 21 || p_sc > d_sc) {
+      g$chips <- g$chips + g$bet * 2
+      g$msg <- sprintf('玩家 %d 點勝莊家 %d 點！贏得 %d 元。', p_sc, d_sc, g$bet)
+    } else if (p_sc < d_sc) {
+      g$msg <- sprintf('玩家 %d 點負莊家 %d 點！損失 %d 元。', p_sc, d_sc, g$bet)
+    } else {
+      g$chips <- g$chips + g$bet
+      g$msg <- sprintf('雙方同為 %d 點平手！退還本金 %d 元。', p_sc, g$bet)
+    }
   })
-  output$player_score <- renderText({ req(g$player); paste('玩家目前點數：', score(g$player)) })
-  output$message <- renderText(g$message)
   
-  output$prob_panel <- renderUI({
-    req(g$player, g$dealer, g$deck)
-    if (g$finished) {
-      return(p(style='color:#cfd8dc;', '本局已結束。點擊上方「下注並開始新一局」繼續收集決策數據。'))
+  output$chips_text <- renderText({ sprintf('目前籌碼：%d 元', g$chips) })
+  
+  output$dealer_cards <- renderUI({
+    if (is.null(g$dealer)) return(NULL)
+    cards <- lapply(seq_len(nrow(g$dealer)), function(i) {
+      hide <- (!g$over && i == 2)
+      card_ui(g$dealer$rank[i], g$dealer$suit[i], hidden = hide)
+    })
+    div(class = 'cards-area', cards)
+  })
+  
+  output$player_cards <- renderUI({
+    if (is.null(g$player)) return(NULL)
+    cards <- lapply(seq_len(nrow(g$player)), function(i) {
+      card_ui(g$player$rank[i], g$player$suit[i], hidden = FALSE)
+    })
+    div(class = 'cards-area', cards)
+  })
+  
+  output$dealer_info <- renderText({
+    if (is.null(g$dealer)) return('')
+    if (g$over) sprintf('莊家最終點數：%d', score(g$dealer))
+    else sprintf('莊家明牌點數：%d', score(g$dealer[1, , drop = FALSE]))
+  })
+  
+  output$player_info <- renderText({
+    if (is.null(g$player)) return('')
+    sprintf('玩家目前點數：%d（目前 %d 張牌）', score(g$player), nrow(g$player))
+  })
+  
+  output$ev_panel <- renderUI({
+    if (is.null(g$player) || is.null(g$dealer) || is.null(g$deck)) {
+      return(p('尚未發牌，開始新局後將即時計算條件機率與期望值。', style = 'color:#adb5bd;'))
     }
-    
+    if (g$over) {
+      return(p('本局已結束。點擊「下注並開始新一局」以重新計算。', style = 'color:#adb5bd;'))
+    }
     unknown_pool <- rbind(g$deck, g$dealer[2, , drop = FALSE])
-    b_prob <- calc_bust_prob(g$player, unknown_pool)
-    evs <- calc_evs(g$player, g$dealer[1, , drop = FALSE], unknown_pool, n_sim = 600)
+    bp <- calc_bust_prob(g$player, unknown_pool)
+    evs <- calc_ev(g$player, g$dealer[1, , drop = FALSE], unknown_pool, n_sim = 800)
     
-    badge_cls <- if (b_prob < 0.3) 'badge-safe' else if (b_prob <= 0.5) 'badge-warn' else 'badge-danger'
-    advice <- if (evs$hit > evs$stand) '建議：Hit 抽牌（抽牌期望值較高）' else '建議：Stand 停牌（繼續抽牌期望值下降）'
-    advice_color <- if (evs$hit > evs$stand) '#81c784' else '#ffb74d'
+    badge_cls <- if (bp >= 0.5) 'badge-warn' else 'badge-safe'
+    is_4_cards <- (nrow(g$player) == 4)
+    
+    advice <- if (evs$hit > evs$stand) {
+      if (is_4_cards) {
+        sprintf('建議：Hit 抽牌（下一張不爆牌即過五關拿 2 倍獎金，成功率 %.1f%%！）', (1 - bp) * 100)
+      } else {
+        '建議：Hit 抽牌（抽牌期望值較高）'
+      }
+    } else {
+      '建議：Stand 停牌（繼續抽牌期望值下降）'
+    }
+    advice_color <- if (evs$hit > evs$stand) '#81c784' else '#ffd166'
     
     tagList(
       p(strong('剩餘未知牌數：'), paste0(nrow(unknown_pool), ' 張')),
-      p(strong('下一張爆牌機率：'), span(class = badge_cls, sprintf('%.1f%%', b_prob * 100))),
+      p(strong('下一張爆牌機率：'), span(class = badge_cls, sprintf('%.1f%%', bp * 100))),
       p(strong('停牌期望值 (EV_Stand)：'), sprintf('%+.3f', evs$stand)),
       p(strong('抽牌期望值 (EV_Hit)：'), sprintf('%+.3f', evs$hit)),
-      div(style = paste0('margin-top:10px;padding:10px;background:#175844;border-radius:8px;font-weight:bold;color:', advice_color, ';'),
+      div(style = paste0('margin-top:10px;padding:10px;background:#143d2b;border-radius:6px;color:', advice_color, ';font-weight:700;'),
           advice)
     )
   })
