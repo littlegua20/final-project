@@ -370,7 +370,7 @@ def main():
     round_counts = [100, 1000, 10000]
 
     # 整個程式共用同一個 RNG；每次實驗會接續產生新牌序，不重複重設種子。
-    rng = random.Random()
+    rng = random.Random(123)
     all_summaries = []
 
     print(f"即將連續進行 {args.runs} 次實驗。")
