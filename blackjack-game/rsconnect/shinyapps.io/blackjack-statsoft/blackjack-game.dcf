@@ -1,0 +1,11 @@
+name: blackjack-game
+title:
+username: blackjack-statsoft
+account: blackjack-statsoft
+server: shinyapps.io
+hostUrl: https://api.shinyapps.io/v1
+appId: 18593508
+appGuid:
+bundleId: 12908338
+url: https://blackjack-statsoft.shinyapps.io/blackjack-game/
+version: 1
