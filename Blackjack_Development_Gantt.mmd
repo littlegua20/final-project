@@ -1,0 +1,85 @@
+---
+config:
+  theme: base
+  themeVariables:
+    fontFamily: "Microsoft JhengHei, Arial, sans-serif"
+    fontSize: "14px"
+    taskTextColor: "#243447"
+    taskTextDarkColor: "#243447"
+    taskTextOutsideColor: "#243447"
+    titleColor: "#243447"
+    gridColor: "#D9E0E7"
+  gantt:
+    barHeight: 26
+    barGap: 9
+    topPadding: 65
+    leftPadding: 180
+    rightPadding: 300
+    fontSize: 14
+    sectionFontSize: 15
+    numberSectionStyles: 6
+    topAxis: true
+    useWidth: 1800
+  themeCSS: |
+    rect.task0 { fill: #B9D2EA !important; stroke: #779DBF !important; }
+    rect.task1 { fill: #B5DDD7 !important; stroke: #70ABA2 !important; }
+    rect.task2 { fill: #D6C9EB !important; stroke: #AA98C9 !important; }
+    rect.task3 { fill: #F1D5AB !important; stroke: #C6A06C !important; }
+    rect.task4 { fill: #C9DFB5 !important; stroke: #97B67E !important; }
+    rect.task5 { fill: #EBC6CE !important; stroke: #C28E9B !important; }
+    .section0, .section2, .section4 { fill: #F3F5F8 !important; opacity: 1 !important; }
+    .section1, .section3, .section5 { fill: #FFFFFF !important; opacity: 1 !important; }
+    text.taskText, text.taskTextOutsideRight, text.taskTextOutsideLeft, text.taskText0, text.taskText1, text.taskText2, text.taskText3, text.taskText4, text.taskText5 { fill: #243447 !important; stroke: none !important; font-weight: 500; }
+    text.sectionTitle { fill: #243447 !important; font-weight: 700; }
+    .grid .tick text { fill: #475569 !important; stroke: none !important; }
+    .grid .tick line { stroke: #D9E0E7 !important; opacity: 0.7; }
+---
+gantt
+    title 21 點專題開發歷程與成果製作時程（2026/11/22～12/18）
+    dateFormat YYYY-MM-DD
+    axisFormat %m/%d
+    tickInterval 2day
+    todayMarker off
+
+    %% 起訖日期依會議紀錄與 GitHub 提交截圖；部分工作區間為推估。
+    %% Mermaid 結束日期為區間右界，以下使用含末日的天數表示。
+    %% 期末成果與繳交為規劃時程，不代表已完成。
+
+    section 研究規劃
+    專題主題確立（11/22） :a1, 2026-11-22, 1d
+    遊戲規則與功能規劃（11/22～11/29） :a2, 2026-11-22, 8d
+    研究方向延伸（11/29） :a3, 2026-11-29, 1d
+    研究方法與實驗條件確認（11/29～12/03） :a4, 2026-11-29, 5d
+    研究假設修正（12/04） :a5, 2026-12-04, 1d
+
+    section 程式開發
+    GitHub 協作環境建立（11/28） :b1, 2026-11-28, 1d
+    R Shiny V01 基礎遊戲開發（11/28～11/29） :b2, 2026-11-28, 2d
+    R Shiny V02 至 V03 功能更新（11/29） :b3, 2026-11-29, 1d
+    機率與 Bellman 期望值模型修正（11/29～12/03） :b4, 2026-11-29, 5d
+    Python V01 至 V04 模擬程式開發（11/29～12/04） :b5, 2026-11-29, 6d
+    模擬實驗與 CSV 資料產出（12/03～12/04） :b6, 2026-12-03, 2d
+    固定亂數種子（12/04） :b7, 2026-12-04, 1d
+
+    section 統計分析
+    R 模擬資料彙整與分析（12/03～12/06） :c1, 2026-12-03, 4d
+    五張統計圖表製作與調整（12/04～12/06） :c2, 2026-12-04, 3d
+    研究結果解讀與假設檢視（12/06～12/10） :c3, 2026-12-06, 5d
+
+    section 測試與協作驗證
+    程式邏輯檢核與除錯（11/29～12/06） :d1, 2026-11-29, 8d
+    README 更新（12/06） :d2, 2026-12-06, 1d
+    SKILL.md 建立（12/06） :d3, 2026-12-06, 1d
+    AI 協作與測試紀錄整理（12/06～12/10） :d4, 2026-12-06, 5d
+
+    section 期末成果製作
+    Word 書面報告撰寫與整合（12/03～12/10） :e1, 2026-12-03, 8d
+    書面報告正確性查核與修正（12/06～12/10） :e2, 2026-12-06, 5d
+    PPT 簡報製作（12/10～12/17） :e3, 2026-12-10, 8d
+    專題成果網站架設（12/10～12/17） :e4, 2026-12-10, 8d
+    成果展示影片錄製與剪輯（12/10～12/17） :e5, 2026-12-10, 8d
+
+    section 成果驗收與繳交
+    整體成果檢查與驗收（12/17～12/18） :f1, 2026-12-17, 2d
+    檔案彙整與壓縮上傳（12/17～12/18） :f2, 2026-12-17, 2d
+    期末專題正式繳交（12/18） :f3, 2026-12-18, 1d
