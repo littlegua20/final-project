@@ -389,9 +389,9 @@ server <- function(input, output, session) {
     }
     record_round()
   })
-  
-  output$chips_text <- renderText({ sprintf('目前籌碼：%g 元', g$chips) })
-  
+  output$msg <- renderText({
+    g$msg
+  })
   output$dealer_cards <- renderUI({
     if (is.null(g$dealer)) return(NULL)
     cards <- lapply(seq_len(nrow(g$dealer)), function(i) {
