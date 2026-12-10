@@ -389,8 +389,9 @@ server <- function(input, output, session) {
     }
     record_round()
   })
+  
   output$msg <- renderText({
-    g$msg
+    g$msg  
   })
   output$dealer_cards <- renderUI({
     if (is.null(g$dealer)) return(NULL)
